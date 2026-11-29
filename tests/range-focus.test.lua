@@ -41,6 +41,7 @@ env.UserInputService=input
 local lastRow
 env.controlFrame=function() lastRow=node('Frame'); return lastRow end
 env.new=node; env.corner=function() end; env.stroke=function() end
+env.outline=function() return {} end
 env.attachVisibility=function() end
 env.clamp=function(x,a,b) return math.max(a,math.min(b,x)) end
 env.roundToStep=function(x,a,step) return a+math.floor((x-a)/step+0.5)*step end

@@ -39,7 +39,7 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 local KiraUI = {}
 KiraUI.__index = KiraUI
-KiraUI.Version = "0.6.16"
+KiraUI.Version = "0.6.17"
 
 -- Lucide image icons hosted as Roblox image assets.
 -- These are ImageLabel/ImageButton assets, not font/Unicode glyphs.
@@ -124,15 +124,15 @@ local DEFAULT_SHADOW_IMAGE = "rbxassetid://1316045217"
 local DEFAULT_SHADOW_SLICE = Rect.new(10, 10, 118, 118)
 
 KiraUI.Theme = {
-    Background = Color3.fromRGB(15, 16, 22),
-    Surface = Color3.fromRGB(22, 23, 31),
-    Surface2 = Color3.fromRGB(29, 30, 40),
-    Surface3 = Color3.fromRGB(36, 37, 49),
-    Border = Color3.fromRGB(69, 72, 92),
-    Accent = Color3.fromRGB(105, 113, 255),
-    AccentSoft = Color3.fromRGB(70, 76, 170),
-    Text = Color3.fromRGB(238, 239, 247),
-    MutedText = Color3.fromRGB(149, 152, 170),
+    Background = Color3.fromRGB(15, 17, 27),
+    Surface = Color3.fromRGB(21, 24, 38),
+    Surface2 = Color3.fromRGB(29, 33, 49),
+    Surface3 = Color3.fromRGB(40, 45, 64),
+    Border = Color3.fromRGB(72, 80, 107),
+    Accent = Color3.fromRGB(80, 88, 197),
+    AccentSoft = Color3.fromRGB(58, 64, 119),
+    Text = Color3.fromRGB(244, 245, 252),
+    MutedText = Color3.fromRGB(174, 181, 204),
     Success = Color3.fromRGB(91, 218, 145),
     Warning = Color3.fromRGB(245, 188, 87),
     Danger = Color3.fromRGB(226, 83, 99),
@@ -328,6 +328,13 @@ local function stroke(parent, color, transparency, thickness)
     }, parent)
 end
 
+-- Chrome outlines must follow the component perimeter, not its text glyphs.
+local function outline(parent, color, transparency)
+    local border = stroke(parent, color, transparency, 1)
+    border.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    return border
+end
+
 local function padding(parent, left, right, top, bottom)
     return new("UIPadding", {
         PaddingLeft = UDim.new(0, left or 0),
@@ -339,6 +346,25 @@ end
 
 local function clamp(value, minValue, maxValue)
     return math.max(minValue, math.min(maxValue, value))
+end
+
+-- All portal menus share one placement policy in portal-local pixels.
+-- Prefer below, flip above when useful, then shrink the scroll viewport
+-- rather than pushing a tall popup back across its own trigger.
+local function popupGeometry(ax, ay, aw, ah, vw, vh, minWidth, desiredHeight)
+    local margin = math.min(8, math.floor(math.min(vw, vh) / 4))
+    local gap = 6
+    local width = math.min(math.max(aw, minWidth), math.max(1, vw - 2 * margin))
+    local x = clamp(ax, margin, vw - margin - width)
+    local bottom = clamp(ay + ah + gap, margin, vh - margin)
+    local top = clamp(ay - gap, margin, vh - margin)
+    local below = math.max(0, vh - margin - bottom)
+    local above = math.max(0, top - margin)
+    local opensAbove = below < desiredHeight and (above >= desiredHeight or above > below)
+    local available = opensAbove and above or below
+    local height = math.min(desiredHeight, available)
+    local y = opensAbove and top - height or bottom
+    return math.floor(x), math.floor(y), math.floor(width), math.floor(height), opensAbove
 end
 
 local function decimalsFromStep(step)
@@ -1244,6 +1270,38 @@ function KiraUI:CreateWindow(config)
     }, gui)
     window.Portal = portal
 
+    local function menuGeometry(anchor, minWidth, desiredHeight)
+        local origin = portal.AbsolutePosition
+        local size = portal.AbsoluteSize
+        local position = anchor.AbsolutePosition - origin
+        local anchorSize = anchor.AbsoluteSize
+        return popupGeometry(
+            position.X, position.Y, anchorSize.X, anchorSize.Y,
+            size.X, size.Y, tonumber(minWidth) or 180, desiredHeight
+        )
+    end
+
+    local function bindMenuPlacement(menu, anchor, minWidth, desiredHeight)
+        local connections = {}
+        local function update()
+            if not menu.Parent or not anchor.Parent then return end
+            local x, y, width, height = menuGeometry(anchor, minWidth, desiredHeight)
+            menu.Position = UDim2.fromOffset(x, y)
+            menu.Size = UDim2.fromOffset(width, height)
+        end
+        local function listen(instance, property)
+            connections[#connections + 1] = instance:GetPropertyChangedSignal(property):Connect(update)
+        end
+        listen(anchor, "AbsolutePosition")
+        listen(anchor, "AbsoluteSize")
+        listen(portal, "AbsolutePosition")
+        listen(portal, "AbsoluteSize")
+        menu.Destroying:Once(function()
+            for _, connection in ipairs(connections) do connection:Disconnect() end
+        end)
+        update()
+    end
+
     local dismissLayer = new("TextButton", {
         Name = "DropdownDismiss",
         BackgroundTransparency = 1,
@@ -1496,6 +1554,13 @@ function KiraUI:CreateWindow(config)
     }, host)
     corner(main, windowRadius)
     stroke(main, theme.Border, 0.2, 1)
+    new("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+            ColorSequenceKeypoint.new(1, Color3.new(0.94, 0.94, 0.96)),
+        }),
+        Rotation = 90,
+    }, main)
     window.Main = main
 
     -- Header
@@ -1508,6 +1573,13 @@ function KiraUI:CreateWindow(config)
         Active = true,
     }, main)
     corner(header, windowRadius)
+    new("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.new(0.91, 0.93, 1)),
+            ColorSequenceKeypoint.new(1, Color3.new(1, 1, 1)),
+        }),
+        Rotation = 12,
+    }, header)
 
     local headerBottomFill = new("Frame", {
         Name = "HeaderBottomFill",
@@ -1517,6 +1589,26 @@ function KiraUI:CreateWindow(config)
         Position = UDim2.new(0, 0, 1, 0),
         Size = UDim2.new(1, 0, 0, windowRadius),
         ZIndex = 12,
+    }, header)
+
+    -- Static chrome details never take input or affect the layout.
+    local headerAccent = new("Frame", {
+        Name = "HeaderAccent",
+        BackgroundColor3 = theme.Accent:Lerp(theme.Text, 0.42),
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(9, 19),
+        Size = UDim2.fromOffset(3, 22),
+        ZIndex = 13,
+    }, header)
+    corner(headerAccent, 3)
+    new("Frame", {
+        Name = "HeaderDivider",
+        BackgroundColor3 = theme.Border,
+        BackgroundTransparency = 0.55,
+        BorderSizePixel = 0,
+        Position = UDim2.new(0, 0, 1, -1),
+        Size = UDim2.new(1, 0, 0, 1),
+        ZIndex = 13,
     }, header)
 
     local title = new("TextLabel", {
@@ -1541,7 +1633,7 @@ function KiraUI:CreateWindow(config)
         Size = UDim2.new(1, -300, 0, 17),
         Font = Enum.Font.Gotham,
         Text = subtitleText,
-        TextSize = 11,
+        TextSize = 12,
         TextColor3 = theme.MutedText,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Center,
@@ -1563,6 +1655,7 @@ function KiraUI:CreateWindow(config)
         ZIndex = 14,
     }, header)
     corner(phasePill, controlRadius)
+    outline(phasePill, theme.Border, 0.55)
 
     local minimizeButton = new("TextButton", {
         Name = "Minimize",
@@ -1579,6 +1672,7 @@ function KiraUI:CreateWindow(config)
         ZIndex = 14,
     }, header)
     corner(minimizeButton, controlRadius)
+    outline(minimizeButton, theme.Border, 0.65)
 
     local closeButton = new("TextButton", {
         Name = "Close",
@@ -1597,6 +1691,7 @@ function KiraUI:CreateWindow(config)
         ZIndex = 14,
     }, header)
     corner(closeButton, controlRadius)
+    outline(closeButton, theme.Border, 0.65)
 
     local minimizeIcon = createImageIcon(
         minimizeButton,
@@ -1625,6 +1720,45 @@ function KiraUI:CreateWindow(config)
     window.MinimizeIcon = minimizeIcon
     window.CloseIcon = closeIcon
 
+    window:_connect(minimizeButton.MouseEnter, function()
+        TweenService:Create(
+            minimizeButton,
+            TweenInfo.new(0.12, Enum.EasingStyle.Quad),
+            { BackgroundColor3 = theme.Surface2 }
+        ):Play()
+    end)
+    window:_connect(minimizeButton.MouseLeave, function()
+        TweenService:Create(
+            minimizeButton,
+            TweenInfo.new(0.12, Enum.EasingStyle.Quad),
+            { BackgroundColor3 = theme.Surface3 }
+        ):Play()
+    end)
+    window:_connect(closeButton.MouseEnter, function()
+        if showCloseButton then
+            TweenService:Create(
+                closeButton,
+                TweenInfo.new(0.12, Enum.EasingStyle.Quad),
+                { BackgroundColor3 = theme.Danger }
+            ):Play()
+            if closeIcon then
+                closeIcon.ImageColor3 = theme.Text
+            end
+        end
+    end)
+    window:_connect(closeButton.MouseLeave, function()
+        if showCloseButton then
+            TweenService:Create(
+                closeButton,
+                TweenInfo.new(0.12, Enum.EasingStyle.Quad),
+                { BackgroundColor3 = theme.Surface3 }
+            ):Play()
+            if closeIcon then
+                closeIcon.ImageColor3 = theme.MutedText
+            end
+        end
+    end)
+
     if not showCloseButton then
         minimizeButton.Position = UDim2.new(1, -12, 0, 15)
         phasePill.Position = UDim2.new(1, -56, 0, 16)
@@ -1649,6 +1783,15 @@ function KiraUI:CreateWindow(config)
         ZIndex = 12,
     }, body)
     window.Sidebar = sidebar
+    new("Frame", {
+        Name = "SidebarDivider",
+        BackgroundColor3 = theme.Border,
+        BackgroundTransparency = 0.55,
+        BorderSizePixel = 0,
+        Position = UDim2.new(1, -1, 0, 0),
+        Size = UDim2.new(0, 1, 1, 0),
+        ZIndex = 13,
+    }, sidebar)
 
     -- Sidebar tabs must remain reachable even when the window is very short.
     local nav = new("ScrollingFrame", {
@@ -1722,6 +1865,15 @@ function KiraUI:CreateWindow(config)
         Position = UDim2.fromOffset(0, 0),
         Size = UDim2.new(1, 0, 0, windowRadius),
         ZIndex = 12,
+    }, statusBar)
+
+    new("Frame", {
+        Name = "StatusDivider",
+        BackgroundColor3 = theme.Border,
+        BackgroundTransparency = 0.55,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 1),
+        ZIndex = 13,
     }, statusBar)
 
     local statusDot = new("Frame", {
@@ -2451,7 +2603,7 @@ function KiraUI:CreateWindow(config)
 
         local button = new("TextButton", {
             Name = "Tab_" .. name,
-            BackgroundColor3 = theme.Surface2,
+            BackgroundColor3 = theme.Surface,
             BorderSizePixel = 0,
             Size = UDim2.new(1, 0, 0, 42),
             Text = "",
@@ -2459,6 +2611,25 @@ function KiraUI:CreateWindow(config)
             ZIndex = 14,
         }, nav)
         corner(button, 10)
+        local indicator = new("Frame", {
+            Name = "ActiveIndicator",
+            BackgroundColor3 = theme.Accent:Lerp(theme.Text, 0.42),
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 2, 0.5, -10),
+            Size = UDim2.fromOffset(3, 20),
+            Visible = false,
+            ZIndex = 15,
+        }, button)
+        corner(indicator, 3)
+        local tabStroke = outline(button, theme.Accent, 1)
+        local tabGradient = new("UIGradient", {
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                ColorSequenceKeypoint.new(1, Color3.new(0.90, 0.91, 0.98)),
+            }),
+            Rotation = 0,
+            Enabled = false,
+        }, button)
 
         local iconLabel
 
@@ -2496,7 +2667,7 @@ function KiraUI:CreateWindow(config)
             Size = UDim2.new(1, -46, 1, 0),
             Font = Enum.Font.GothamMedium,
             Text = name,
-            TextSize = 12,
+            TextSize = 13,
             TextColor3 = theme.Text,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2518,9 +2689,44 @@ function KiraUI:CreateWindow(config)
         }, content)
 
         tab.NavButton = button
+        tab.NavIndicator = indicator
+        tab.NavStroke = tabStroke
+        tab.NavGradient = tabGradient
         tab.NavIcon = iconLabel
         tab.NavLabel = nameLabel
         tab.Page = page
+
+        window:_connect(button.MouseEnter, function()
+            if window._activeTab ~= tab then
+                TweenService:Create(
+                    button,
+                    TweenInfo.new(0.12, Enum.EasingStyle.Quad),
+                    { BackgroundColor3 = theme.Surface2 }
+                ):Play()
+                if tab.NavIcon:IsA("ImageLabel") then
+                    tab.NavIcon.ImageColor3 = theme.Text
+                else
+                    tab.NavIcon.TextColor3 = theme.Text
+                end
+                tab.NavLabel.TextColor3 = theme.Text
+            end
+        end)
+
+        window:_connect(button.MouseLeave, function()
+            if window._activeTab ~= tab then
+                TweenService:Create(
+                    button,
+                    TweenInfo.new(0.12, Enum.EasingStyle.Quad),
+                    { BackgroundColor3 = theme.Surface }
+                ):Play()
+                if tab.NavIcon:IsA("ImageLabel") then
+                    tab.NavIcon.ImageColor3 = theme.MutedText
+                else
+                    tab.NavIcon.TextColor3 = theme.MutedText
+                end
+                tab.NavLabel.TextColor3 = theme.MutedText
+            end
+        end)
 
         local function relayout()
             if window._destroyed or not page.Parent then
@@ -2590,7 +2796,14 @@ function KiraUI:CreateWindow(config)
                 ZIndex = 14,
             }, page)
             corner(frame, 13)
-            stroke(frame, theme.Border, 0.42, 1)
+            stroke(frame, theme.Border, 0.30, 1)
+            new("UIGradient", {
+                Color = ColorSequence.new({
+                    ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+                    ColorSequenceKeypoint.new(1, Color3.new(0.94, 0.95, 0.98)),
+                }),
+                Rotation = 90,
+            }, frame)
 
             local headerLabel = new("TextLabel", {
                 Name = "Header",
@@ -2599,10 +2812,20 @@ function KiraUI:CreateWindow(config)
                 Size = UDim2.new(1, -28, 0, 23),
                 Font = Enum.Font.GothamBold,
                 Text = section.Name,
-                TextSize = 13,
+                TextSize = 14,
                 TextColor3 = theme.Text,
                 TextXAlignment = Enum.TextXAlignment.Left,
                 TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 15,
+            }, frame)
+
+            new("Frame", {
+                Name = "SectionDivider",
+                BackgroundColor3 = theme.Border,
+                BackgroundTransparency = 0.60,
+                BorderSizePixel = 0,
+                Position = UDim2.fromOffset(14, 36),
+                Size = UDim2.new(1, -28, 0, 1),
                 ZIndex = 15,
             }, frame)
 
@@ -2681,7 +2904,7 @@ function KiraUI:CreateWindow(config)
                     Size = UDim2.new(1, -64, 1, 0),
                     Font = Enum.Font.GothamMedium,
                     Text = tostring(options.Text or options.Name or "Toggle"),
-                    TextSize = 12,
+                    TextSize = 13,
                     TextColor3 = theme.Text,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2878,7 +3101,7 @@ function KiraUI:CreateWindow(config)
                     Size = UDim2.new(1, -100, 0, 24),
                     Font = Enum.Font.GothamMedium,
                     Text = tostring(options.Text or options.Name or "Slider"),
-                    TextSize = 11,
+                    TextSize = 13,
                     TextColor3 = theme.Text,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     TextTruncate = Enum.TextTruncate.AtEnd,
@@ -2892,11 +3115,12 @@ function KiraUI:CreateWindow(config)
                     Position = UDim2.new(1, 0, 0, 0),
                     Size = UDim2.fromOffset(86, 24),
                     Font = Enum.Font.GothamMedium,
-                    TextSize = 10,
+                    TextSize = 12,
                     TextColor3 = theme.Text,
                     ZIndex = 17,
                 }, row)
                 corner(valueLabel, 7)
+                outline(valueLabel, theme.Border, 0.55)
 
                 local trackHitbox = new("TextButton", {
                     BackgroundTransparency = 1,
@@ -3157,8 +3381,18 @@ function KiraUI:CreateWindow(config)
                     ZIndex = 17,
                 }, row)
                 corner(box, 8)
-                stroke(box, theme.Border, 0.5, 1)
+                local boxStroke = outline(box, theme.Border, 0.5)
                 padding(box, 11, 11, 0, 0)
+
+                window:_connect(box.Focused, function()
+                    boxStroke.Color = theme.Accent:Lerp(theme.Text, 0.28)
+                    boxStroke.Transparency = 0.12
+                end)
+
+                window:_connect(box.FocusLost, function()
+                    boxStroke.Color = theme.Border
+                    boxStroke.Transparency = 0.5
+                end)
 
                 local function formatValue(value)
                     if not numeric then
@@ -3549,69 +3783,10 @@ function KiraUI:CreateWindow(config)
                             * itemHeight
                         + 8
 
-                    local boxPos =
-                        box.AbsolutePosition
-
-                    local boxSize =
-                        box.AbsoluteSize
-
-                    local viewportSize =
-                        getViewport()
-
-                    local popupWidth =
-                        math.max(
-                            boxSize.X,
-                            tonumber(
-                                options.MinPopupWidth
-                            ) or 180
-                        )
-
-                    local x = boxPos.X
-
-                    local belowY =
-                        boxPos.Y
-                        + boxSize.Y
-                        + 6
-
-                    local aboveY =
-                        boxPos.Y
-                        - popupHeight
-                        - 6
-
-                    local spaceBelow =
-                        viewportSize.Y
-                        - belowY
-
-                    local y =
-                        (
-                            spaceBelow
-                                >= popupHeight
-                            or aboveY < 8
-                        )
-                        and belowY
-                        or aboveY
-
-                    if x + popupWidth
-                        > viewportSize.X - 8
-                    then
-                        x =
-                            viewportSize.X
-                            - popupWidth
-                            - 8
-                    end
-
-                    x = math.max(8, x)
-
-                    y =
-                        math.max(
-                            8,
-                            math.min(
-                                y,
-                                viewportSize.Y
-                                    - popupHeight
-                                    - 8
-                            )
-                        )
+                    local desiredHeight = popupHeight
+                    local minWidth = tonumber(options.MinPopupWidth) or 180
+                    local x, y, popupWidth
+                    x, y, popupWidth, popupHeight = menuGeometry(box, minWidth, desiredHeight)
 
                     popup =
                         new("ScrollingFrame", {
@@ -3648,6 +3823,7 @@ function KiraUI:CreateWindow(config)
                             ZIndex = 910,
                         }, portal)
 
+                    bindMenuPlacement(popup, box, minWidth, desiredHeight)
                     corner(popup, 10)
                     stroke(
                         popup,
@@ -5099,21 +5275,10 @@ function KiraUI:CreateWindow(config)
                         math.max(itemHeight, contentHeight),
                         (maxVisibleItems * itemHeight) + controlsHeight + 8
                     )
-                    local triggerPos = trigger.AbsolutePosition
-                    local triggerSize = trigger.AbsoluteSize
-                    local viewportSize = getViewport()
-                    local x = triggerPos.X
-                    local belowY = triggerPos.Y + triggerSize.Y + 6
-                    local aboveY = triggerPos.Y - popupHeight - 6
-                    local spaceBelow = viewportSize.Y - belowY
-                    local y = (spaceBelow >= popupHeight or aboveY < 8) and belowY or aboveY
-                    local popupWidth = math.max(triggerSize.X, options.MinPopupWidth or (multi and 220 or 160))
-
-                    if x + popupWidth > viewportSize.X - 8 then
-                        x = viewportSize.X - popupWidth - 8
-                    end
-                    x = math.max(8, x)
-                    y = math.max(8, math.min(y, viewportSize.Y - popupHeight - 8))
+                    local desiredHeight = popupHeight
+                    local minWidth = tonumber(options.MinPopupWidth) or (multi and 220 or 160)
+                    local x, y, popupWidth
+                    x, y, popupWidth, popupHeight = menuGeometry(trigger, minWidth, desiredHeight)
 
                     popup = new("ScrollingFrame", {
                         Name = "SelectMapPopup",
@@ -5127,6 +5292,7 @@ function KiraUI:CreateWindow(config)
                         ScrollBarImageTransparency = 0.1,
                         ZIndex = 910,
                     }, portal)
+                    bindMenuPlacement(popup, trigger, minWidth, desiredHeight)
                     corner(popup, 10)
                     stroke(popup, theme.Border, 0.18, 1)
                     padding(popup, 4, 4, 4, 4)
@@ -5520,7 +5686,7 @@ function KiraUI:CreateWindow(config)
                     Size = UDim2.new(1, 0, 0, 18),
                     Font = Enum.Font.Gotham,
                     Text = string.upper(tostring(options.Text or options.Name or "Dropdown")),
-                    TextSize = 10,
+                    TextSize = 11,
                     TextColor3 = theme.MutedText,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     TextTruncate = Enum.TextTruncate.AtEnd,
@@ -5541,6 +5707,7 @@ function KiraUI:CreateWindow(config)
                     ZIndex = 17,
                 }, row)
                 corner(trigger, 8)
+                local triggerStroke = outline(trigger, theme.Border, 0.4)
                 padding(trigger, 11, 36, 0, 0)
 
                 local arrow = createImageIcon(
@@ -5562,6 +5729,15 @@ function KiraUI:CreateWindow(config)
                 local dropdownApi = {}
                 local popup
                 local currentOptions = {}
+
+                window:_connect(trigger.MouseEnter, function()
+                    triggerStroke.Color = theme.Accent:Lerp(theme.Text, 0.18)
+                    triggerStroke.Transparency = 0.22
+                end)
+                window:_connect(trigger.MouseLeave, function()
+                    triggerStroke.Color = theme.Border
+                    triggerStroke.Transparency = 0.4
+                end)
 
                 local function getOptions()
                     local values
@@ -5636,22 +5812,10 @@ function KiraUI:CreateWindow(config)
                     local itemHeight = 34
                     local maxVisibleItems = options.MaxVisibleItems or 6
                     local popupHeight = math.min(math.max(1, #values) * itemHeight + 8, maxVisibleItems * itemHeight + 8)
-                    local triggerPos = trigger.AbsolutePosition
-                    local triggerSize = trigger.AbsoluteSize
-                    local viewportSize = getViewport()
-
-                    local x = triggerPos.X
-                    local belowY = triggerPos.Y + triggerSize.Y + 6
-                    local aboveY = triggerPos.Y - popupHeight - 6
-                    local spaceBelow = viewportSize.Y - belowY
-                    local y = (spaceBelow >= popupHeight or aboveY < 8) and belowY or aboveY
-
-                    local popupWidth = math.max(triggerSize.X, options.MinPopupWidth or 180)
-                    if x + popupWidth > viewportSize.X - 8 then
-                        x = viewportSize.X - popupWidth - 8
-                    end
-                    x = math.max(8, x)
-                    y = math.max(8, math.min(y, viewportSize.Y - popupHeight - 8))
+                    local desiredHeight = popupHeight
+                    local minWidth = tonumber(options.MinPopupWidth) or 180
+                    local x, y, popupWidth
+                    x, y, popupWidth, popupHeight = menuGeometry(trigger, minWidth, desiredHeight)
 
                     popup = new("ScrollingFrame", {
                         Name = "DropdownPopup",
@@ -5665,6 +5829,7 @@ function KiraUI:CreateWindow(config)
                         ScrollBarImageTransparency = 0.1,
                         ZIndex = 910,
                     }, portal)
+                    bindMenuPlacement(popup, trigger, minWidth, desiredHeight)
                     corner(popup, 10)
                     stroke(popup, theme.Border, 0.18, 1)
                     padding(popup, 4, 4, 4, 4)
@@ -5769,7 +5934,7 @@ function KiraUI:CreateWindow(config)
                     Size = UDim2.new(1, 0, 0, 18),
                     Font = Enum.Font.Gotham,
                     Text = string.upper(tostring(options.Text or options.Name or "Multi Select")),
-                    TextSize = 10,
+                    TextSize = 11,
                     TextColor3 = theme.MutedText,
                     TextXAlignment = Enum.TextXAlignment.Left,
                     TextTruncate = Enum.TextTruncate.AtEnd,
@@ -5791,6 +5956,7 @@ function KiraUI:CreateWindow(config)
                     ZIndex = 17,
                 }, row)
                 corner(trigger, 8)
+                local triggerStroke = outline(trigger, theme.Border, 0.4)
                 padding(trigger, 11, 36, 0, 0)
 
                 local arrow = createImageIcon(
@@ -5813,6 +5979,15 @@ function KiraUI:CreateWindow(config)
                 local popup
                 local itemButtons = {}
                 local currentOptions = {}
+
+                window:_connect(trigger.MouseEnter, function()
+                    triggerStroke.Color = theme.Accent:Lerp(theme.Text, 0.18)
+                    triggerStroke.Transparency = 0.22
+                end)
+                window:_connect(trigger.MouseLeave, function()
+                    triggerStroke.Color = theme.Border
+                    triggerStroke.Transparency = 0.4
+                end)
 
                 local function rebuildSet()
                     selectedSet = {}
@@ -5977,22 +6152,10 @@ function KiraUI:CreateWindow(config)
                     local maxVisibleItems = options.MaxVisibleItems or 7
                     local contentHeight = (#values * itemHeight) + controlsHeight + 8
                     local popupHeight = math.min(math.max(itemHeight, contentHeight), (maxVisibleItems * itemHeight) + controlsHeight + 8)
-                    local triggerPos = trigger.AbsolutePosition
-                    local triggerSize = trigger.AbsoluteSize
-                    local viewportSize = getViewport()
-
-                    local x = triggerPos.X
-                    local belowY = triggerPos.Y + triggerSize.Y + 6
-                    local aboveY = triggerPos.Y - popupHeight - 6
-                    local spaceBelow = viewportSize.Y - belowY
-                    local y = (spaceBelow >= popupHeight or aboveY < 8) and belowY or aboveY
-
-                    local popupWidth = math.max(triggerSize.X, options.MinPopupWidth or 220)
-                    if x + popupWidth > viewportSize.X - 8 then
-                        x = viewportSize.X - popupWidth - 8
-                    end
-                    x = math.max(8, x)
-                    y = math.max(8, math.min(y, viewportSize.Y - popupHeight - 8))
+                    local desiredHeight = popupHeight
+                    local minWidth = tonumber(options.MinPopupWidth) or 220
+                    local x, y, popupWidth
+                    x, y, popupWidth, popupHeight = menuGeometry(trigger, minWidth, desiredHeight)
 
                     popup = new("ScrollingFrame", {
                         Name = "MultiSelectPopup",
@@ -6006,6 +6169,7 @@ function KiraUI:CreateWindow(config)
                         ScrollBarImageTransparency = 0.1,
                         ZIndex = 910,
                     }, portal)
+                    bindMenuPlacement(popup, trigger, minWidth, desiredHeight)
                     corner(popup, 10)
                     stroke(popup, theme.Border, 0.18, 1)
                     padding(popup, 4, 4, 4, 4)
@@ -9489,7 +9653,7 @@ function KiraUI:CreateWindow(config)
                     Size = UDim2.fromScale(1, 1),
                     Font = Enum.Font.GothamMedium,
                     Text = hasIcon and "" or buttonText,
-                    TextSize = 11,
+                    TextSize = tonumber(options.TextSize) or 13,
                     TextColor3 = theme.Text,
                     TextXAlignment =
                         Enum.TextXAlignment.Center,
@@ -9497,6 +9661,7 @@ function KiraUI:CreateWindow(config)
                     ZIndex = 17,
                 }, row)
                 corner(button, 8)
+                outline(button, theme.Border, 0.55)
 
                 local buttonIcon = createImageIcon(
                     button,
@@ -9538,7 +9703,7 @@ function KiraUI:CreateWindow(config)
                             Text = buttonText,
                             TextSize =
                                 tonumber(options.TextSize)
-                                or 11,
+                                or 13,
                             TextColor3 = theme.Text,
                             TextXAlignment =
                                 options.TextXAlignment
@@ -10060,7 +10225,10 @@ function KiraUI:CreateWindow(config)
         for _, tab in ipairs(self.Tabs) do
             local active = tab == selected
             tab.Page.Visible = active
-            tab.NavButton.BackgroundColor3 = active and theme.Accent or theme.Surface2
+            tab.NavButton.BackgroundColor3 = active and theme.AccentSoft or theme.Surface
+            tab.NavIndicator.Visible = active
+            tab.NavStroke.Transparency = active and 0.35 or 1
+            tab.NavGradient.Enabled = active
             if tab.NavIcon:IsA("ImageLabel") then
                 tab.NavIcon.ImageColor3 =
                     active
@@ -10072,7 +10240,7 @@ function KiraUI:CreateWindow(config)
                     and theme.Text
                     or theme.MutedText
             end
-            tab.NavLabel.TextColor3 = theme.Text
+            tab.NavLabel.TextColor3 = active and theme.Text or theme.MutedText
         end
 
         self._activeTab = selected
