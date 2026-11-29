@@ -39,7 +39,7 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 local KiraUI = {}
 KiraUI.__index = KiraUI
-KiraUI.Version = "0.6.19"
+KiraUI.Version = "0.6.20"
 
 -- Lucide image icons hosted as Roblox image assets.
 -- These are ImageLabel/ImageButton assets, not font/Unicode glyphs.
@@ -347,6 +347,51 @@ end
 
 local function clamp(value, minValue, maxValue)
     return math.max(minValue, math.min(maxValue, value))
+end
+
+-- Public MultiSelect values remain ordered arrays for existing callers.
+-- Accept boolean dictionaries as input too, and retain a separate lookup
+-- index; membership checks need never rebuild/scan the selection array.
+local function normalizeSelectedValues(values)
+    local out, seen, mapped = {}, {}, {}
+    if type(values) ~= "table" then
+        values = values == nil and {} or {values}
+    end
+    for _, value in ipairs(values) do
+        local name = tostring(value or "")
+        if name ~= "" and not seen[name] then
+            seen[name] = true
+            out[#out + 1] = name
+        end
+    end
+    for name, enabled in pairs(values) do
+        if type(name) == "string" and enabled == true and name ~= ""
+            and not seen[name] then
+            seen[name] = true
+            mapped[#mapped + 1] = name
+        end
+    end
+    table.sort(mapped)
+    for _, name in ipairs(mapped) do
+        out[#out + 1] = name
+    end
+    return out
+end
+
+local function selectedLookup(values)
+    local lookup = {}
+    for _, name in ipairs(values or {}) do
+        lookup[name] = true
+    end
+    return lookup
+end
+
+local function copySelectedLookup(lookup)
+    local copy = {}
+    for name in pairs(lookup) do
+        copy[name] = true
+    end
+    return copy
 end
 
 -- Shared menu row: semantic label stays intact; selection is drawn separately.
@@ -771,6 +816,10 @@ function KiraUI:CreateWindow(config)
         _defaultConfigName = defaultConfigName,
         _configItems = {},
         _configItemList = {},
+        _bridgeEnabled = config.BridgeEnabled == true,
+        _bridgeNamespace = tostring(config.BridgeNamespace or config.SingletonName or titleText),
+        _bridgeItems = {},
+        _bridgeOrder = {},
     }
 
     function window:_connect(signal, fn)
@@ -793,8 +842,131 @@ function KiraUI:CreateWindow(config)
             or options.SaveKey
     end
 
+    -- Opt-in, local-only control registry for executor/Bridge commands.
+    -- Only flagged controls are addressable; no arbitrary Lua evaluation,
+    -- remote access, or privileged GUI instance is exposed by this API.
+    function window:_registerBridgeControl(object, options)
+        if not self._bridgeEnabled or type(object) ~= "table" then
+            return object
+        end
+        options = options or {}
+        local id = trimText(options.BridgeId or self:_getConfigFlag(options))
+        if id == "" then return object end
+        local kind = options.BridgeType
+        if not kind then
+            if type(object.Value) == "boolean" then
+                kind = "toggle"
+            elseif type(object.Value) == "number" then
+                kind = "number"
+            elseif type(object.Value) == "table" then
+                kind = "multi"
+            elseif type(object.Value) == "string" then
+                kind = "text"
+            elseif typeof(object.Value) == "EnumItem" then
+                kind = "keybind"
+            else
+                return object
+            end
+        end
+        if not self._bridgeItems[id] then
+            table.insert(self._bridgeOrder, id)
+        end
+        self._bridgeItems[id] = {
+            Id = id,
+            Name = tostring(options.Text or options.Name or id),
+            Kind = kind,
+            Object = object,
+            Writable = options.BridgeWritable ~= false
+                and (kind ~= "button" or options.BridgeAction == true),
+            Action = kind == "button" and options.BridgeAction == true and options.Callback or nil,
+        }
+        return object
+    end
+
+    function window:ListBridgeControls()
+        if self._destroyed or not self._bridgeEnabled then return {} end
+        local result = {}
+        for _, id in ipairs(self._bridgeOrder) do
+            local item = self._bridgeItems[id]
+            if item then
+                result[#result + 1] = {
+                    id = id,
+                    name = item.Name,
+                    kind = item.Kind,
+                    writable = item.Writable,
+                    value = encodeConfigValue(item.Object.Value),
+                }
+            end
+        end
+        return result
+    end
+
+    function window:GetBridgeControl(id)
+        if self._destroyed or not self._bridgeEnabled then
+            return false, "Bridge not available"
+        end
+        local entry = self._bridgeItems[tostring(id)]
+        if not entry then return false, "Unknown control" end
+        return true, {
+            id = entry.Id,
+            name = entry.Name,
+            kind = entry.Kind,
+            writable = entry.Writable,
+            value = encodeConfigValue(entry.Object.Value),
+        }
+    end
+
+    function window:SetBridgeControl(id, value)
+        if self._destroyed or not self._bridgeEnabled then
+            return false, "Bridge not available"
+        end
+        local item = self._bridgeItems[tostring(id)]
+        if not item then return false, "Unknown control" end
+        if not item.Writable or item.Kind == "button" then
+            return false, "Control is not writable"
+        end
+        if type(item.Object.SetValue) ~= "function" then
+            return false, "Control has no SetValue API"
+        end
+        if item.Kind == "toggle" and type(value) ~= "boolean" then
+            return false, "Toggle requires boolean"
+        end
+        if item.Kind == "number" and
+            (type(value) ~= "number" or value ~= value or math.abs(value) == math.huge) then
+            return false, "Numeric control requires finite number"
+        end
+        if item.Kind == "multi" and type(value) ~= "table" then
+            return false, "MultiSelect requires an array or boolean map"
+        end
+        if item.Kind == "text" and type(value) ~= "string" then
+            return false, "Text control requires string"
+        end
+        if item.Kind == "keybind" and type(value) ~= "string" then
+            return false, "Keybind requires key name string"
+        end
+        local ok, message = pcall(item.Object.SetValue, item.Object, value, false)
+        if not ok then return false, tostring(message) end
+        return self:GetBridgeControl(id)
+    end
+
+    function window:InvokeBridgeControl(id)
+        if self._destroyed or not self._bridgeEnabled then
+            return false, "Bridge not available"
+        end
+        local item = self._bridgeItems[tostring(id)]
+        if not item or not item.Writable
+            or item.Kind ~= "button" or type(item.Action) ~= "function" then
+            return false, "No explicitly exposed button action"
+        end
+        local ok, result = pcall(item.Action)
+        if not ok then return false, tostring(result) end
+        return true, encodeConfigValue(result)
+    end
+
     function window:_maybeRegisterConfig(object, options)
         local flag = self:_getConfigFlag(options)
+
+        self:_registerBridgeControl(object, options)
 
         if flag and options.Save ~= false then
             self:RegisterConfigItem(flag, object, options)
@@ -5913,25 +6085,9 @@ function KiraUI:CreateWindow(config)
                     return out
                 end
 
-                local function normalizeSelection(values)
-                    local out = {}
-                    local seen = {}
-                    if type(values) ~= "table" then
-                        values = values == nil and {} or { values }
-                    end
-                    for _, value in ipairs(values) do
-                        local text = tostring(value or "")
-                        if text ~= "" and not seen[text] then
-                            seen[text] = true
-                            out[#out + 1] = text
-                        end
-                    end
-                    return out
-                end
-
-                local selected = normalizeSelection(options.Default or options.Value)
+                local selected = normalizeSelectedValues(options.Default or options.Value)
                 local object = makeValueObject(copyArray(selected), options.Callback)
-                local selectedSet = {}
+                local selectedSet = selectedLookup(selected)
                 local row = controlFrame(62)
 
                 local label = new("TextLabel", {
@@ -5995,13 +6151,6 @@ function KiraUI:CreateWindow(config)
                     triggerStroke.Transparency = 0.4
                 end)
 
-                local function rebuildSet()
-                    selectedSet = {}
-                    for _, value in ipairs(object.Value or {}) do
-                        selectedSet[value] = true
-                    end
-                end
-
                 local function getOptions()
                     local values
                     if type(options.Values) == "function" then
@@ -6045,7 +6194,6 @@ function KiraUI:CreateWindow(config)
                 end
 
                 local function renderItems()
-                    rebuildSet()
                     for value, item in pairs(itemButtons) do
                         local active = selectedSet[value] == true
                         item(active)
@@ -6078,7 +6226,7 @@ function KiraUI:CreateWindow(config)
                 end
 
                 function object:SetValue(values, silent)
-                    local nextValues = normalizeSelection(values)
+                    local nextValues = normalizeSelectedValues(values)
                     local changed = #nextValues ~= #(self.Value or {})
                     if not changed then
                         for index, value in ipairs(nextValues) do
@@ -6089,6 +6237,7 @@ function KiraUI:CreateWindow(config)
                         end
                     end
                     self.Value = nextValues
+                    selectedSet = selectedLookup(nextValues)
                     emit(silent or not changed)
                     return self
                 end
@@ -6104,8 +6253,11 @@ function KiraUI:CreateWindow(config)
                 end
 
                 function object:IsSelected(value)
-                    rebuildSet()
                     return selectedSet[tostring(value or "")] == true
+                end
+
+                function object:GetSelectedSet()
+                    return copySelectedLookup(selectedSet)
                 end
 
                 function object:Select(value, enabled, silent)
@@ -6114,7 +6266,6 @@ function KiraUI:CreateWindow(config)
                         return self
                     end
 
-                    rebuildSet()
                     local wantsEnabled = enabled ~= false
                     if selectedSet[value] == wantsEnabled then
                         emit(true)
@@ -8650,32 +8801,6 @@ function KiraUI:CreateWindow(config)
                     return out
                 end
 
-                local function normalizeSelection(values)
-                    local out = {}
-                    local seen = {}
-
-                    if type(values) ~= "table" then
-                        values =
-                            values == nil
-                            and {}
-                            or {values}
-                    end
-
-                    for _, value in ipairs(values) do
-                        local name =
-                            tostring(value or "")
-
-                        if name ~= ""
-                            and not seen[name]
-                        then
-                            seen[name] = true
-                            out[#out + 1] = name
-                        end
-                    end
-
-                    return out
-                end
-
                 local function readItems()
                     if type(options.Items) == "function" then
                         local ok, result =
@@ -8694,7 +8819,7 @@ function KiraUI:CreateWindow(config)
 
                 local object =
                     makeValueObject(
-                        normalizeSelection(
+                        normalizeSelectedValues(
                             options.Default
                                 or options.Value
                                 or {}
@@ -8807,18 +8932,7 @@ function KiraUI:CreateWindow(config)
 
                 local tierBlocks = {}
 
-                local function selectedSet()
-                    local set = {}
-
-                    for _, name in ipairs(
-                        object.Value or {}
-                    ) do
-                        set[tostring(name)] =
-                            true
-                    end
-
-                    return set
-                end
+                local chosenLookup = selectedLookup(object.Value)
 
                 local function clear()
                     tierBlocks = {}
@@ -9180,8 +9294,7 @@ function KiraUI:CreateWindow(config)
                         return
                     end
 
-                    local chosen =
-                        selectedSet()
+                    local chosen = chosenLookup
 
                     local grouped = {}
 
@@ -9451,21 +9564,16 @@ function KiraUI:CreateWindow(config)
                         tostring(
                             value or ""
                         )
+                    return chosenLookup[value] == true
+                end
 
-                    for _, current in ipairs(
-                        self.Value or {}
-                    ) do
-                        if current == value then
-                            return true
-                        end
-                    end
-
-                    return false
+                function object:GetSelectedSet()
+                    return copySelectedLookup(chosenLookup)
                 end
 
                 function object:SetValue(values, silent)
                     local nextValues =
-                        normalizeSelection(
+                        normalizeSelectedValues(
                             values
                         )
 
@@ -9491,6 +9599,7 @@ function KiraUI:CreateWindow(config)
 
                     self.Value =
                         nextValues
+                    chosenLookup = selectedLookup(nextValues)
 
                     render()
 
@@ -9881,7 +9990,7 @@ function KiraUI:CreateWindow(config)
                     return self
                 end
 
-                return object
+                return window:_registerBridgeControl(object, options)
             end
 
             function section:AddLabel(options)
@@ -10523,6 +10632,10 @@ function KiraUI:CreateWindow(config)
             return
         end
         self._destroyed = true
+        if self._bridgeRegistry
+            and self._bridgeRegistry.windows[self._bridgeNamespace] == self then
+            self._bridgeRegistry.windows[self._bridgeNamespace] = nil
+        end
         if self._endSliderDrag then self._endSliderDrag() end
         self:_closeDropdown()
         for _, connection in ipairs(self._connections) do
@@ -10608,6 +10721,100 @@ function KiraUI:CreateWindow(config)
     end)
 
     window:_applyResponsive()
+    if window._bridgeEnabled then
+        local env = _G
+        if type(getgenv) == "function" then
+            local ok, result = pcall(getgenv)
+            if ok and type(result) == "table" then env = result end
+        end
+        local registry = env.KiraUIBridge
+        if registry == nil then
+            registry = {
+                signature = "KiraUI.LocalBridge.v1",
+                windows = {},
+            }
+            function registry:ListWindows()
+                local names = {}
+                for namespace, running in pairs(self.windows) do
+                    if not running._destroyed then
+                        names[#names + 1] = namespace
+                    end
+                end
+                table.sort(names)
+                return names
+            end
+            function registry:List(namespace)
+                local running = self.windows[tostring(namespace)]
+                if not running or running._destroyed then
+                    return false, "Window not available"
+                end
+                return true, running:ListBridgeControls()
+            end
+            function registry:Get(namespace, id)
+                local running = self.windows[tostring(namespace)]
+                if not running or running._destroyed then
+                    return false, "Window not available"
+                end
+                return running:GetBridgeControl(id)
+            end
+            function registry:Set(namespace, id, value)
+                local running = self.windows[tostring(namespace)]
+                if not running or running._destroyed then
+                    return false, "Window not available"
+                end
+                return running:SetBridgeControl(id, value)
+            end
+            function registry:Toggle(namespace, id, enabled)
+                local ok, control = self:Get(namespace, id)
+                if not ok then return false, control end
+                if control.kind ~= "toggle" then
+                    return false, "Not a toggle"
+                end
+                if enabled == nil then enabled = not control.value end
+                return self:Set(namespace, id, enabled)
+            end
+            function registry:Invoke(namespace, id)
+                local running = self.windows[tostring(namespace)]
+                if not running or running._destroyed then
+                    return false, "Window not available"
+                end
+                return running:InvokeBridgeControl(id)
+            end
+            function registry:Execute(command)
+                if type(command) ~= "table" then
+                    return false, "Command must be table"
+                end
+                local action = tostring(command.action or "")
+                if action == "windows" then return true, self:ListWindows() end
+                if action == "list" then return self:List(command.window) end
+                if action == "get" then return self:Get(command.window, command.id) end
+                if action == "set" then return self:Set(command.window, command.id, command.value) end
+                if action == "toggle" then
+                    return self:Toggle(command.window, command.id, command.value)
+                end
+                if action == "invoke" then
+                    return self:Invoke(command.window, command.id)
+                end
+                return false, "Unknown action"
+            end
+            env.KiraUIBridge = registry
+        end
+        if registry.signature == "KiraUI.LocalBridge.v1" then
+            local prior = registry.windows[window._bridgeNamespace]
+            if prior and prior ~= window and not prior._destroyed then
+                if prior.Gui.Name == window.Gui.Name then
+                    prior:Destroy()
+                else
+                    warn("[KiraUI Bridge] Namespace already belongs to an active window; choose a unique BridgeNamespace")
+                    return window
+                end
+            end
+            registry.windows[window._bridgeNamespace] = window
+            window._bridgeRegistry = registry
+        else
+            warn("[KiraUI Bridge] Registry name conflict; bridge not exposed")
+        end
+    end
     return window
 end
 
