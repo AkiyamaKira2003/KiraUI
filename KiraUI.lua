@@ -39,7 +39,7 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
 local KiraUI = {}
 KiraUI.__index = KiraUI
-KiraUI.Version = "0.6.18"
+KiraUI.Version = "0.6.19"
 
 -- Lucide image icons hosted as Roblox image assets.
 -- These are ImageLabel/ImageButton assets, not font/Unicode glyphs.
@@ -124,15 +124,16 @@ local DEFAULT_SHADOW_IMAGE = "rbxassetid://1316045217"
 local DEFAULT_SHADOW_SLICE = Rect.new(10, 10, 118, 118)
 
 KiraUI.Theme = {
-    Background = Color3.fromRGB(15, 17, 27),
-    Surface = Color3.fromRGB(21, 24, 38),
-    Surface2 = Color3.fromRGB(29, 33, 49),
-    Surface3 = Color3.fromRGB(40, 45, 64),
-    Border = Color3.fromRGB(72, 80, 107),
-    Accent = Color3.fromRGB(80, 88, 197),
-    AccentSoft = Color3.fromRGB(58, 64, 119),
-    Text = Color3.fromRGB(244, 245, 252),
-    MutedText = Color3.fromRGB(174, 181, 204),
+    -- Celestial Blue Night, inspired by KiraShop's layered blue glass.
+    Background = Color3.fromRGB(10, 24, 43),
+    Surface = Color3.fromRGB(15, 38, 62),
+    Surface2 = Color3.fromRGB(21, 49, 75),
+    Surface3 = Color3.fromRGB(31, 64, 92),
+    Border = Color3.fromRGB(103, 166, 197),
+    Accent = Color3.fromRGB(24, 108, 153),
+    AccentSoft = Color3.fromRGB(36, 83, 117),
+    Text = Color3.fromRGB(239, 250, 255),
+    MutedText = Color3.fromRGB(178, 211, 230),
     Success = Color3.fromRGB(91, 218, 145),
     Warning = Color3.fromRGB(245, 188, 87),
     Danger = Color3.fromRGB(226, 83, 99),
@@ -672,9 +673,10 @@ function KiraUI:CreateWindow(config)
     config = config or {}
 
     local theme = merge(self.Theme, config.Theme)
-    local glass = clamp(tonumber(config.WindowTransparency) or 0.16, 0, 0.35)
-    local layerGlass = math.min(0.60, glass * 2)
-    local popupGlass = clamp(tonumber(config.PopupTransparency) or 0.08, 0, 0.25)
+    local glass = clamp(tonumber(config.WindowTransparency) or 0.22, 0, 0.35)
+    -- Extra depth must not make nested glass progressively opaque.
+    local layerGlass = math.min(0.70, glass * 2.4)
+    local popupGlass = clamp(tonumber(config.PopupTransparency) or 0.12, 0, 0.25)
     local startSize = config.Size or Vector2.new(900, 540)
     local minSize = config.MinSize or Vector2.new(560, 380)
     local maxSize = config.MaxSize or Vector2.new(1280, 850)
@@ -689,6 +691,13 @@ function KiraUI:CreateWindow(config)
     local closeBehavior = string.lower(tostring(config.CloseBehavior or "hide"))
     local showCloseButton = config.ShowCloseButton ~= false
     local launcherEnabled = config.ShowLauncher ~= false
+    -- The floating launcher replaces header-only minimization by default.
+    -- Preserve the old affordance for windows without a hide-to-launcher path.
+    local showMinimizeButton = config.ShowMinimizeButton
+    if showMinimizeButton == nil then
+        showMinimizeButton = not (showCloseButton and launcherEnabled and closeBehavior ~= "destroy")
+    end
+    showMinimizeButton = showMinimizeButton == true
     local launcherText = tostring(config.LauncherText or "K")
     local launcherIcon = config.LauncherIcon
     local launcherPosition = config.LauncherPosition or UDim2.new(0, 18, 0.5, 0)
@@ -1629,7 +1638,7 @@ function KiraUI:CreateWindow(config)
         ZIndex = 11,
     }, host)
     corner(main, windowRadius)
-    stroke(main, theme.Border, 0.2, 1)
+    stroke(main, theme.Border:Lerp(theme.Text, 0.28), 0.32, 1)
     new("UIGradient", {
         Color = ColorSequence.new({
             ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
@@ -1747,6 +1756,8 @@ function KiraUI:CreateWindow(config)
         Text = "",
         TextSize = 16,
         TextColor3 = theme.Text,
+        Visible = showMinimizeButton,
+        Active = showMinimizeButton,
         ZIndex = 14,
     }, header)
     corner(minimizeButton, controlRadius)
@@ -1837,10 +1848,15 @@ function KiraUI:CreateWindow(config)
         end
     end)
 
-    if not showCloseButton then
-        minimizeButton.Position = UDim2.new(1, -12, 0, 15)
-        phasePill.Position = UDim2.new(1, -56, 0, 16)
+    local headerButtonSpace = 12
+    if showCloseButton then
+        headerButtonSpace = headerButtonSpace + 38
     end
+    if showMinimizeButton then
+        minimizeButton.Position = UDim2.new(1, -headerButtonSpace, 0, 15)
+        headerButtonSpace = headerButtonSpace + 44
+    end
+    phasePill.Position = UDim2.new(1, -headerButtonSpace, 0, 16)
 
     -- Body
     local body = new("Frame", {
@@ -2599,22 +2615,23 @@ function KiraUI:CreateWindow(config)
     local function applyHeaderLayout()
         local width = host.AbsoluteSize.X
         local minimized = window._minimized == true
-        local titleRightPadding = showCloseButton and 292 or 248
+        local phaseVisible = width >= (minimized and 500 or 610)
+        local titleRightPadding = headerButtonSpace + (phaseVisible and 138 or 10)
+        phasePill.Visible = phaseVisible
 
         if minimized then
             title.Position = UDim2.fromOffset(22, 0)
-            title.Size = UDim2.new(1, -titleRightPadding, 1, 0)
+            title.Size = UDim2.new(1, -(22 + titleRightPadding), 1, 0)
             title.TextSize = config.MinimizedTitleTextSize or 23
             title.Font = Enum.Font.GothamBold
             subtitle.Visible = false
-            phasePill.Visible = width >= 500
         else
             title.Position = UDim2.fromOffset(20, 8)
-            title.Size = UDim2.new(1, -300, 0, 25)
+            title.Size = UDim2.new(1, -(20 + titleRightPadding), 0, 25)
+            subtitle.Size = UDim2.new(1, -(20 + titleRightPadding), 0, 17)
             title.TextSize = config.TitleTextSize or 19
             title.Font = Enum.Font.GothamBold
             subtitle.Visible = width >= 680 and subtitleText ~= ""
-            phasePill.Visible = width >= 610
         end
     end
 
@@ -2878,7 +2895,7 @@ function KiraUI:CreateWindow(config)
                 ZIndex = 14,
             }, page)
             corner(frame, 13)
-            stroke(frame, theme.Border, 0.30, 1)
+            stroke(frame, theme.Border, 0.50, 1)
             new("UIGradient", {
                 Color = ColorSequence.new({
                     ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
@@ -10519,9 +10536,11 @@ function KiraUI:CreateWindow(config)
         end
     end
 
-    window:_connect(minimizeButton.MouseButton1Click, function()
-        window:SetMinimized(not window._minimized)
-    end)
+    if showMinimizeButton then
+        window:_connect(minimizeButton.MouseButton1Click, function()
+            window:SetMinimized(not window._minimized)
+        end)
+    end
 
     if showCloseButton then
         window:_connect(closeButton.MouseButton1Click, function()
